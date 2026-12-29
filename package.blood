@@ -1,0 +1,5 @@
+Package {
+    name: "xlsx"
+    version: "0.1.0"
+    deps: [Dep { name: "zip", source: .Blood }]
+}

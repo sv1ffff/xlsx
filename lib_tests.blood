@@ -1,0 +1,105 @@
+namespace xlsx
+
+fn sample() -> Workbook {
+    let w = Workbook.new()
+    let s = Sheet.new("Sales")
+    let head = Vec.new<Cell>()
+    head.push(Cell.text("Region"))
+    head.push(Cell.text("Revenue"))
+    s.row(move head)
+    let egypt = Vec.new<Cell>()
+    egypt.push(Cell.text("Egypt"))
+    egypt.push(Cell.number(1200.0))
+    s.row(move egypt)
+    let germany = Vec.new<Cell>()
+    germany.push(Cell.text("Germany"))
+    germany.push(Cell.number(980.5))
+    s.row(move germany)
+    let total = Vec.new<Cell>()
+    total.push(Cell.text("Total"))
+    total.push(Cell.formula("SUM(B2:B3)"))
+    s.row(move total)
+    w.sheet(move s)
+    w
+}
+
+test "a reference is the column letter and the row number" {
+    assert cell_ref(0, 0) == "A1"
+    assert cell_ref(1, 1) == "B2"
+    assert cell_ref(0, 25) == "Z1"
+    assert cell_ref(0, 26) == "AA1"
+    assert cell_ref(0, 27) == "AB1"
+    assert cell_ref(9, 51) == "AZ10"
+    assert cell_ref(99, 701) == "ZZ100"
+}
+
+test "text is escaped, arabic is not" {
+    assert esc("a & b < c > d") == "a &amp; b &lt; c &gt; d"
+    assert esc("say \"hi\"") == "say &quot;hi&quot;"
+    assert esc("it's") == "it&apos;s"
+    assert esc("سارة") == "سارة"
+    assert esc("سارة & علي") == "سارة &amp; علي"
+}
+
+test "a sheet writes text, numbers and formulas" {
+    let w = sample()
+    let xml = sheet_xml(w.sheets[0].clone())
+    assert xml.contains("<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">Region</t></is></c>")
+    assert xml.contains("<c r=\"B2\"><v>1200</v></c>")
+    assert xml.contains("<c r=\"B3\"><v>980.5</v></c>")
+    assert xml.contains("<c r=\"B4\"><f>SUM(B2:B3)</f></c>")
+    assert xml.contains("<row r=\"1\">")
+    assert xml.contains("<row r=\"4\">")
+}
+
+test "an empty cell writes nothing" {
+    let s = Sheet.new("Empty")
+    let row = Vec.new<Cell>()
+    row.push(Cell.Empty)
+    row.push(Cell.text("x"))
+    s.row(move row)
+    let xml = sheet_xml(s)
+    assert !xml.contains("<c r=\"A1\"")
+    assert xml.contains("<c r=\"B1\"")
+}
+
+test "a workbook lists its sheets in order" {
+    let w = sample()
+    let xml = workbook_xml(w)
+    assert xml.contains("<sheet name=\"Sales\" sheetId=\"1\" r:id=\"rId1\"/>")
+    let second = Sheet.new("Costs")
+    w.sheet(move second)
+    let two = workbook_xml(w)
+    assert two.contains("<sheet name=\"Costs\" sheetId=\"2\" r:id=\"rId2\"/>")
+}
+
+test "the parts of the package are all there" {
+    let w = sample()
+    let bytes = Workbook.to_bytes(w)?
+    assert bytes.len() > 0
+    assert bytes[0] == 80
+    assert bytes[1] == 75
+    let types = content_types_xml(w)
+    assert types.contains("/xl/workbook.xml")
+    assert types.contains("/xl/worksheets/sheet1.xml")
+    assert types.contains("/xl/styles.xml")
+    let rels = workbook_rels_xml(w)
+    assert rels.contains("worksheets/sheet1.xml")
+    assert rels.contains("styles.xml")
+}
+
+test "two sheets give two worksheets and two rels" {
+    let w = sample()
+    w.sheet(Sheet.new("Costs"))
+    let types = content_types_xml(w)
+    assert types.contains("/xl/worksheets/sheet2.xml")
+    let rels = workbook_rels_xml(w)
+    assert rels.contains("worksheets/sheet2.xml")
+    assert rels.contains("rId3")
+}
+
+test "a whole number does not become a decimal" {
+    assert number_text(1200.0) == "1200"
+    assert number_text(980.5) == "980.5"
+    assert number_text(-3.0) == "-3"
+}

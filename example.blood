@@ -1,0 +1,26 @@
+namespace xlsx
+
+/// The sheet the README builds: a header, two rows of numbers, a formula and
+/// an Arabic label.
+pub fn report() -> Workbook {
+    let w = Workbook.new()
+    let s = Sheet.new("Sales")
+    let head = Vec.new<Cell>()
+    head.push(Cell.text("Region"))
+    head.push(Cell.text("Revenue"))
+    s.row(move head)
+    let egypt = Vec.new<Cell>()
+    egypt.push(Cell.text("مصر"))
+    egypt.push(Cell.number(1200.0))
+    s.row(move egypt)
+    let germany = Vec.new<Cell>()
+    germany.push(Cell.text("Germany"))
+    germany.push(Cell.number(980.5))
+    s.row(move germany)
+    let total = Vec.new<Cell>()
+    total.push(Cell.text("Total"))
+    total.push(Cell.formula("SUM(B2:B3)"))
+    s.row(move total)
+    w.sheet(move s)
+    w
+}

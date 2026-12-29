@@ -1,0 +1,249 @@
+namespace xlsx
+
+/// What can go wrong while building the file.
+@derive(Copy)
+pub enum Error {
+    Zip,
+}
+
+/// What one cell holds.
+pub enum Cell {
+    Empty,
+    Text { text: str },
+    Number { num: f64 },
+    Formula { text: str },
+}
+
+pub fn Cell.text(text: str) -> Cell { Cell.Text { text: text.clone() } }
+
+pub fn Cell.number(num: f64) -> Cell { Cell.Number { num } }
+
+/// The formula without its `=`, for example `SUM(B2:B3)`.
+pub fn Cell.formula(text: str) -> Cell { Cell.Formula { text: text.clone() } }
+
+pub fn Cell.is_empty(c: Cell) -> bool {
+    c is .Empty
+}
+
+/// One sheet: a name and rows of cells.
+pub struct Sheet {
+    pub name: str,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+pub fn Sheet.new(name: str) -> Sheet {
+    Sheet { name: name.clone(), rows: Vec.new<Vec<Cell>>() }
+}
+
+pub fn Sheet.row(mut s: Sheet, move cells: Vec<Cell>) {
+    s.rows.push(cells)
+}
+
+pub fn Sheet.len(s: Sheet) -> u64 { s.rows.len() }
+
+/// A workbook: one or more sheets.
+pub struct Workbook {
+    pub sheets: Vec<Sheet>,
+}
+
+pub fn Workbook.new() -> Workbook {
+    Workbook { sheets: Vec.new<Sheet>() }
+}
+
+pub fn Workbook.sheet(mut w: Workbook, move s: Sheet) {
+    w.sheets.push(s)
+}
+
+pub fn Workbook.len(w: Workbook) -> u64 { w.sheets.len() }
+
+/// The bytes of the .xlsx file. Nothing touches the disk, so this is what a
+/// test asserts on and what a web handler returns.
+pub fn Workbook.to_bytes(w: Workbook) -> Vec<u8> fails { Error } {
+    let a = zip.Archive.new()
+    add(mut a, "[Content_Types].xml", content_types_xml(w))?
+    add(mut a, "_rels/.rels", root_rels_xml())?
+    add(mut a, "xl/workbook.xml", workbook_xml(w))?
+    add(mut a, "xl/_rels/workbook.xml.rels", workbook_rels_xml(w))?
+    add(mut a, "xl/styles.xml", styles_xml())?
+    for i in 0..w.sheets.len() {
+        add(mut a, "xl/worksheets/sheet${std.text.show(i + 1)}.xml", sheet_xml(w.sheets[i].clone()))?
+    }
+    a.to_bytes()
+}
+
+/// Write the .xlsx to a path.
+pub fn Workbook.save(w: Workbook, path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let bytes = Workbook.to_bytes(w)?
+    std.sys.Fs.write(path, bytes)?
+}
+
+/// A1, B1, ... Z1, AA1.
+pub fn cell_ref(row: u64, column: u64) -> str {
+    "${column_name(column)}${std.text.show(row + 1)}"
+}
+
+/// A, B, ... Z, AA, AB.
+pub fn column_name(column: u64) -> str {
+    let out = ""
+    let n = column + 1
+    while n > 0 {
+        let rest = (n - 1) % 26
+        out.push_byte(65 + rest.to_u8())
+        n = (n - 1) / 26
+    }
+    reverse(out)
+}
+
+fn reverse(s: str) -> str {
+    let out = ""
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        let b = s.byte(i)
+        if b < 128 {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+pub fn sheet_xml(s: Sheet) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    out.push("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>")
+    for r in 0..s.rows.len() {
+        let row = s.rows[r].clone()
+        out.push("<row r=\"${std.text.show(r + 1)}\">")
+        for c in 0..row.len() {
+            push_cell(mut out, r, c, row[c].clone())
+        }
+        out.push("</row>")
+    }
+    out.push("</sheetData></worksheet>")
+    out
+}
+
+fn push_cell(mut out: str, row: u64, column: u64, c: Cell) {
+    if c is .Empty {
+        return
+    }
+    let at = cell_ref(row, column)
+    if c is .Text { text } {
+        out.push("<c r=\"${at}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${esc(text)}</t></is></c>")
+        return
+    }
+    if c is .Number { num } {
+        out.push("<c r=\"${at}\"><v>${number_text(num)}</v></c>")
+        return
+    }
+    if c is .Formula { text } {
+        out.push("<c r=\"${at}\"><f>${esc(text)}</f></c>")
+    }
+}
+
+fn number_text(num: f64) -> str {
+    if num == num.trunc() && num < 1000000000000000.0 && num > -1000000000000000.0 {
+        return std.text.show(num.trunc().to_i64())
+    }
+    std.text.show(num)
+}
+
+/// The characters that break XML.
+pub fn esc(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let len = s.len()
+    while i < len {
+        let b = s.byte(i)
+        if b == 38 {
+            out.push("&amp;")
+        } else if b == 60 {
+            out.push("&lt;")
+        } else if b == 62 {
+            out.push("&gt;")
+        } else if b == 34 {
+            out.push("&quot;")
+        } else if b == 39 {
+            out.push("&apos;")
+        } else if b < 128 {
+            out.push_byte(b)
+        } else {
+            let run = byte_run(s, i)
+            out.push(run)
+            i += run.len() - 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// The whole UTF-8 sequence that starts at this byte, so non-ASCII text is
+/// copied as it is.
+fn byte_run(s: str, at: u64) -> str {
+    let b = s.byte(at)
+    let width: u64 = if b >= 240 {
+        4
+    } else if b >= 224 {
+        3
+    } else if b >= 192 {
+        2
+    } else {
+        1
+    }
+    let end = if at + width < s.len() { at + width } else { s.len() }
+    let builder = std.text.Builder.new()
+    builder.push_str_range(s, at, end - at)
+    builder.finish()
+}
+
+pub fn workbook_xml(w: Workbook) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    out.push("<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>")
+    for i in 0..w.sheets.len() {
+        let name = if w.sheets[i].name.is_empty() {
+            "Sheet${std.text.show(i + 1)}"
+        } else {
+            w.sheets[i].name.clone()
+        }
+        out.push("<sheet name=\"${esc(name)}\" sheetId=\"${std.text.show(i + 1)}\" r:id=\"rId${std.text.show(i + 1)}\"/>")
+    }
+    out.push("</sheets></workbook>")
+    out
+}
+
+pub fn workbook_rels_xml(w: Workbook) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    out.push("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    for i in 0..w.sheets.len() {
+        out.push("<Relationship Id=\"rId${std.text.show(i + 1)}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${std.text.show(i + 1)}.xml\"/>")
+    }
+    out.push("<Relationship Id=\"rId${std.text.show(w.sheets.len() + 1)}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    out.push("</Relationships>")
+    out
+}
+
+pub fn content_types_xml(w: Workbook) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    out.push("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+    out.push("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+    out.push("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+    out.push("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+    out.push("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+    for i in 0..w.sheets.len() {
+        out.push("<Override PartName=\"/xl/worksheets/sheet${std.text.show(i + 1)}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+    }
+    out.push("</Types>")
+    out
+}
+
+pub fn root_rels_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+}
+
+pub fn styles_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"
+}
+
+fn add(mut a: zip.Archive, path: str, body: str) fails { Error } {
+    let bytes = std.bytes.of_str(body)
+    try { a.put(path, bytes.view_of(), zip.Method.Deflated)? } catch { _ => fail Error.Zip }
+}
