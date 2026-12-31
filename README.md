@@ -1,5 +1,7 @@
 # xlsx
 
+[![BloodPkg](https://bloodpkg.org/badge/sv1ffff/xlsx.svg)](https://bloodpkg.org/pkg/sv1ffff/xlsx/)
+
 Writes an Excel workbook from Blood: sheets, text, numbers, formulas.
 
 The output is a real `.xlsx`. The test for it is not "the bytes look like a
